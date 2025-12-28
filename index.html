@@ -1,0 +1,1051 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { CalendarDays, Clock, CreditCard, Link2, Search, Sparkles, Users } from "lucide-react";
+import { motion } from "framer-motion";
+
+// ------------------------------------------------------------
+// Smart Appointment Manager (Single-file demo)
+// - Mobile-first, clean dashboard
+// - Create services/clients/appointments
+// - Simple no-show protection + deposit toggles
+// - Data stored in localStorage for persistence
+// ------------------------------------------------------------
+
+const LS_KEY = "sam_demo_v1";
+
+function uid(prefix = "id") {
+  return `${prefix}_${Math.random().toString(16).slice(2)}_${Date.now().toString(16)}`;
+}
+
+function formatMoney(n) {
+  const num = Number(n || 0);
+  return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(num);
+}
+
+function startOfDay(d) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+
+function addMinutes(date, mins) {
+  const d = new Date(date);
+  d.setMinutes(d.getMinutes() + mins);
+  return d;
+}
+
+function toDateInputValue(d) {
+  const x = new Date(d);
+  const yyyy = x.getFullYear();
+  const mm = String(x.getMonth() + 1).padStart(2, "0");
+  const dd = String(x.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function toTimeInputValue(d) {
+  const x = new Date(d);
+  const hh = String(x.getHours()).padStart(2, "0");
+  const mm = String(x.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function combineDateTime(dateStr, timeStr) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const [hh, mm] = timeStr.split(":").map(Number);
+  const dt = new Date();
+  dt.setFullYear(y);
+  dt.setMonth(m - 1);
+  dt.setDate(d);
+  dt.setHours(hh, mm, 0, 0);
+  return dt;
+}
+
+const defaultData = {
+  business: {
+    name: "Nova Studio",
+    brandColorHint: "indigo",
+    bookingLinkSlug: "nova-studio",
+    requireDeposits: true,
+    depositDefault: 15,
+    cancellationWindowHours: 12,
+    reminders: {
+      r24h: true,
+      r2h: true,
+      customText: "Hi {name}! Reminder: you’re booked for {service} on {date} at {time}. Reply C to cancel.",
+    },
+  },
+  services: [
+    { id: "svc_cut", name: "Haircut", durationMin: 45, price: 35, deposit: 10, bufferMin: 10 },
+    { id: "svc_color", name: "Color", durationMin: 120, price: 120, deposit: 25, bufferMin: 15 },
+  ],
+  clients: [
+    { id: "cl_aya", name: "Aya M.", phone: "(555) 214-9012", notes: "Prefers afternoon", noShows: 0 },
+    { id: "cl_jam", name: "Jamal R.", phone: "(555) 804-2271", notes: "Sensitive scalp", noShows: 1 },
+  ],
+  staff: [
+    { id: "st_1", name: "Alex", role: "Owner" },
+    { id: "st_2", name: "Mia", role: "Stylist" },
+  ],
+  appointments: [
+    {
+      id: "ap_1",
+      clientId: "cl_aya",
+      serviceId: "svc_cut",
+      staffId: "st_2",
+      start: addMinutes(new Date(), 90).toISOString(),
+      status: "Booked",
+      depositPaid: true,
+      notes: "",
+    },
+  ],
+};
+
+function loadData() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return defaultData;
+    const parsed = JSON.parse(raw);
+    return parsed;
+  } catch {
+    return defaultData;
+  }
+}
+
+function saveData(data) {
+  localStorage.setItem(LS_KEY, JSON.stringify(data));
+}
+
+function statusBadge(status) {
+  const map = {
+    Booked: "default",
+    Completed: "secondary",
+    Cancelled: "outline",
+    NoShow: "destructive",
+  };
+  return map[status] || "default";
+}
+
+function safeName(entity, fallback = "Unknown") {
+  return entity?.name || fallback;
+}
+
+function EmptyState({ title, subtitle, action }) {
+  return (
+    <div className="rounded-2xl border border-dashed p-8 text-center">
+      <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-muted">
+        <Sparkles className="h-5 w-5" />
+      </div>
+      <div className="text-lg font-semibold">{title}</div>
+      <div className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{subtitle}</div>
+      {action ? <div className="mt-4 flex justify-center">{action}</div> : null}
+    </div>
+  );
+}
+
+function TopBar({ businessName, bookingUrl, onReset }) {
+  return (
+    <div className="sticky top-0 z-30 border-b bg-background/80 backdrop-blur">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-muted">
+            <CalendarDays className="h-5 w-5" />
+          </div>
+          <div className="leading-tight">
+            <div className="text-sm text-muted-foreground">Smart Appointment Manager</div>
+            <div className="text-base font-semibold">{businessName}</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="hidden items-center gap-2 rounded-2xl border px-3 py-2 text-sm md:flex">
+            <Link2 className="h-4 w-4" />
+            <span className="text-muted-foreground">Booking link:</span>
+            <span className="font-medium">{bookingUrl}</span>
+          </div>
+          <Button variant="outline" className="rounded-2xl" onClick={onReset}>
+            Reset demo
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function KPI({ label, value, icon }) {
+  return (
+    <Card className="rounded-2xl">
+      <CardContent className="p-5">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-sm text-muted-foreground">{label}</div>
+            <div className="mt-1 text-2xl font-semibold">{value}</div>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-muted">{icon}</div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function AppointmentRow({ appt, client, service, staff, onUpdateStatus, onToggleDeposit }) {
+  const start = new Date(appt.start);
+  const end = addMinutes(start, (service?.durationMin || 30) + (service?.bufferMin || 0));
+
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl border p-4 md:flex-row md:items-center md:justify-between">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="truncate text-base font-semibold">{safeName(client, "Client")}</div>
+          <Badge variant={statusBadge(appt.status)} className="rounded-2xl">
+            {appt.status}
+          </Badge>
+          {appt.depositPaid ? (
+            <Badge variant="secondary" className="rounded-2xl">
+              Deposit paid
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="rounded-2xl">
+              Deposit pending
+            </Badge>
+          )}
+        </div>
+
+        <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <span className="inline-flex items-center gap-1">
+            <Clock className="h-4 w-4" />
+            {start.toLocaleString(undefined, {
+              weekday: "short",
+              month: "short",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+            <span className="opacity-70">→</span>
+            {end.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Users className="h-4 w-4" />
+            {safeName(staff, "Staff")}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <CreditCard className="h-4 w-4" />
+            {formatMoney(service?.price || 0)}
+          </span>
+        </div>
+
+        {appt.notes ? <div className="mt-2 text-sm">“{appt.notes}”</div> : null}
+      </div>
+
+      <div className="flex flex-wrap gap-2 md:justify-end">
+        <Button
+          variant="outline"
+          className="rounded-2xl"
+          onClick={() => onToggleDeposit(appt.id)}
+        >
+          Toggle deposit
+        </Button>
+        <Select value={appt.status} onValueChange={(v) => onUpdateStatus(appt.id, v)}>
+          <SelectTrigger className="w-[170px] rounded-2xl">
+            <SelectValue placeholder="Status" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="Booked">Booked</SelectItem>
+            <SelectItem value="Completed">Completed</SelectItem>
+            <SelectItem value="Cancelled">Cancelled</SelectItem>
+            <SelectItem value="NoShow">No show</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+    </div>
+  );
+}
+
+function AddAppointmentDialog({ data, onAdd }) {
+  const [open, setOpen] = useState(false);
+
+  const clients = data.clients;
+  const services = data.services;
+  const staff = data.staff;
+
+  const now = new Date();
+  const [clientId, setClientId] = useState(clients[0]?.id || "");
+  const [serviceId, setServiceId] = useState(services[0]?.id || "");
+  const [staffId, setStaffId] = useState(staff[0]?.id || "");
+  const [date, setDate] = useState(toDateInputValue(now));
+  const [time, setTime] = useState(toTimeInputValue(addMinutes(now, 120)));
+  const [notes, setNotes] = useState("");
+  const [depositPaid, setDepositPaid] = useState(true);
+
+  useEffect(() => {
+    if (!open) return;
+    setClientId(clients[0]?.id || "");
+    setServiceId(services[0]?.id || "");
+    setStaffId(staff[0]?.id || "");
+    setDate(toDateInputValue(new Date()));
+    setTime(toTimeInputValue(addMinutes(new Date(), 120)));
+    setNotes("");
+    setDepositPaid(true);
+  }, [open]);
+
+  const chosenService = services.find((s) => s.id === serviceId);
+  const deposit = data.business.requireDeposits ? (chosenService?.deposit ?? data.business.depositDefault) : 0;
+
+  function handleCreate() {
+    if (!clientId || !serviceId || !staffId) return;
+    const start = combineDateTime(date, time);
+
+    onAdd({
+      id: uid("ap"),
+      clientId,
+      serviceId,
+      staffId,
+      start: start.toISOString(),
+      status: "Booked",
+      depositPaid: data.business.requireDeposits ? depositPaid : true,
+      notes,
+    });
+
+    setOpen(false);
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button className="rounded-2xl">New appointment</Button>
+      </DialogTrigger>
+      <DialogContent className="rounded-2xl">
+        <DialogHeader>
+          <DialogTitle>Create appointment</DialogTitle>
+        </DialogHeader>
+
+        <div className="grid gap-4">
+          <div className="grid gap-2">
+            <Label>Client</Label>
+            <Select value={clientId} onValueChange={setClientId}>
+              <SelectTrigger className="rounded-2xl">
+                <SelectValue placeholder="Select client" />
+              </SelectTrigger>
+              <SelectContent>
+                {clients.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="grid gap-2">
+            <Label>Service</Label>
+            <Select value={serviceId} onValueChange={setServiceId}>
+              <SelectTrigger className="rounded-2xl">
+                <SelectValue placeholder="Select service" />
+              </SelectTrigger>
+              <SelectContent>
+                {services.map((s) => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {s.name} • {s.durationMin}m • {formatMoney(s.price)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="grid gap-2">
+            <Label>Staff</Label>
+            <Select value={staffId} onValueChange={setStaffId}>
+              <SelectTrigger className="rounded-2xl">
+                <SelectValue placeholder="Select staff" />
+              </SelectTrigger>
+              <SelectContent>
+                {staff.map((s) => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {s.name} • {s.role}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label>Date</Label>
+              <Input className="rounded-2xl" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            </div>
+            <div className="grid gap-2">
+              <Label>Time</Label>
+              <Input className="rounded-2xl" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label>Notes (optional)</Label>
+            <Textarea className="rounded-2xl" value={notes} onChange={(e) => setNotes(e.target.value)} />
+          </div>
+
+          <div className="flex items-center justify-between rounded-2xl border p-3">
+            <div className="leading-tight">
+              <div className="text-sm font-medium">Deposit</div>
+              <div className="text-sm text-muted-foreground">
+                {data.business.requireDeposits ? `${formatMoney(deposit)} required` : "Deposits disabled"}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Label className="text-sm text-muted-foreground">Paid</Label>
+              <Switch
+                checked={data.business.requireDeposits ? depositPaid : true}
+                onCheckedChange={(v) => setDepositPaid(Boolean(v))}
+                disabled={!data.business.requireDeposits}
+              />
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" className="rounded-2xl" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button className="rounded-2xl" onClick={handleCreate}>
+            Create
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AddClientDialog({ onAdd }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [notes, setNotes] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setName("");
+    setPhone("");
+    setNotes("");
+  }, [open]);
+
+  function handleCreate() {
+    if (!name.trim()) return;
+    onAdd({ id: uid("cl"), name: name.trim(), phone: phone.trim(), notes: notes.trim(), noShows: 0 });
+    setOpen(false);
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" className="rounded-2xl">
+          Add client
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="rounded-2xl">
+        <DialogHeader>
+          <DialogTitle>Add client</DialogTitle>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <div className="grid gap-2">
+            <Label>Name</Label>
+            <Input className="rounded-2xl" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g., Jordan K." />
+          </div>
+          <div className="grid gap-2">
+            <Label>Phone</Label>
+            <Input className="rounded-2xl" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(555) 123-4567" />
+          </div>
+          <div className="grid gap-2">
+            <Label>Notes</Label>
+            <Textarea className="rounded-2xl" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Preferences, allergies, etc." />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" className="rounded-2xl" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button className="rounded-2xl" onClick={handleCreate}>
+            Create
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AddServiceDialog({ onAdd }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [durationMin, setDurationMin] = useState(45);
+  const [price, setPrice] = useState(35);
+  const [deposit, setDeposit] = useState(10);
+  const [bufferMin, setBufferMin] = useState(10);
+
+  useEffect(() => {
+    if (!open) return;
+    setName("");
+    setDurationMin(45);
+    setPrice(35);
+    setDeposit(10);
+    setBufferMin(10);
+  }, [open]);
+
+  function handleCreate() {
+    if (!name.trim()) return;
+    onAdd({ id: uid("svc"), name: name.trim(), durationMin: Number(durationMin), price: Number(price), deposit: Number(deposit), bufferMin: Number(bufferMin) });
+    setOpen(false);
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" className="rounded-2xl">
+          Add service
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="rounded-2xl">
+        <DialogHeader>
+          <DialogTitle>Add service</DialogTitle>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <div className="grid gap-2">
+            <Label>Name</Label>
+            <Input className="rounded-2xl" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g., Deep tissue massage" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label>Duration (min)</Label>
+              <Input className="rounded-2xl" type="number" value={durationMin} onChange={(e) => setDurationMin(e.target.value)} />
+            </div>
+            <div className="grid gap-2">
+              <Label>Buffer (min)</Label>
+              <Input className="rounded-2xl" type="number" value={bufferMin} onChange={(e) => setBufferMin(e.target.value)} />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label>Price</Label>
+              <Input className="rounded-2xl" type="number" value={price} onChange={(e) => setPrice(e.target.value)} />
+            </div>
+            <div className="grid gap-2">
+              <Label>Deposit</Label>
+              <Input className="rounded-2xl" type="number" value={deposit} onChange={(e) => setDeposit(e.target.value)} />
+            </div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" className="rounded-2xl" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button className="rounded-2xl" onClick={handleCreate}>
+            Create
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function BookingPagePreview({ data }) {
+  const url = useMemo(() => {
+    const slug = data.business.bookingLinkSlug || "my-business";
+    return `https://book.example/${slug}`;
+  }, [data.business.bookingLinkSlug]);
+
+  return (
+    <Card className="rounded-2xl">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">Client booking page (preview)</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="rounded-2xl border p-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-lg font-semibold">{data.business.name}</div>
+              <div className="mt-1 text-sm text-muted-foreground">Choose a service and pick a time. Deposits and reminders are handled automatically.</div>
+            </div>
+            <Badge className="rounded-2xl" variant="secondary">
+              Shareable link
+            </Badge>
+          </div>
+          <Separator className="my-4" />
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="rounded-2xl bg-muted p-3">
+              <div className="text-sm font-medium">Services</div>
+              <div className="mt-2 space-y-2">
+                {data.services.slice(0, 4).map((s) => (
+                  <div key={s.id} className="flex items-center justify-between rounded-2xl bg-background p-2">
+                    <div className="text-sm font-medium">{s.name}</div>
+                    <div className="text-sm text-muted-foreground">{s.durationMin}m</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-muted p-3">
+              <div className="text-sm font-medium">Rules</div>
+              <div className="mt-2 space-y-2 text-sm text-muted-foreground">
+                <div>• Deposits: {data.business.requireDeposits ? "On" : "Off"}</div>
+                <div>• Cancellation window: {data.business.cancellationWindowHours}h</div>
+                <div>• Reminders: {data.business.reminders.r24h ? "24h" : ""}{data.business.reminders.r2h ? " + 2h" : ""}</div>
+              </div>
+              <div className="mt-3 rounded-2xl bg-background p-2 text-sm">
+                <span className="text-muted-foreground">Link:</span> <span className="font-medium">{url}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="text-sm text-muted-foreground">Tip: In a real build, this page would be public and connect to Stripe for deposits.</div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function SmartAppointmentManagerApp() {
+  const [data, setData] = useState(() => loadData());
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    saveData(data);
+  }, [data]);
+
+  const bookingUrl = useMemo(() => {
+    const slug = data.business.bookingLinkSlug || "my-business";
+    return `https://book.example/${slug}`;
+  }, [data.business.bookingLinkSlug]);
+
+  const now = new Date();
+  const today = startOfDay(now);
+
+  const appts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const byId = (arr) => Object.fromEntries(arr.map((x) => [x.id, x]));
+    const clientsBy = byId(data.clients);
+    const servicesBy = byId(data.services);
+    const staffBy = byId(data.staff);
+
+    return data.appointments
+      .slice()
+      .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime())
+      .filter((a) => {
+        if (!q) return true;
+        const c = clientsBy[a.clientId];
+        const s = servicesBy[a.serviceId];
+        const st = staffBy[a.staffId];
+        return (
+          (c?.name || "").toLowerCase().includes(q) ||
+          (s?.name || "").toLowerCase().includes(q) ||
+          (st?.name || "").toLowerCase().includes(q) ||
+          (a.status || "").toLowerCase().includes(q)
+        );
+      })
+      .map((a) => ({
+        ...a,
+        client: clientsBy[a.clientId],
+        service: servicesBy[a.serviceId],
+        staff: staffBy[a.staffId],
+      }));
+  }, [data, query]);
+
+  const kpis = useMemo(() => {
+    const weekFrom = new Date(today);
+    weekFrom.setDate(weekFrom.getDate() - 6);
+
+    const inRange = (iso) => {
+      const d = new Date(iso);
+      return d >= weekFrom && d <= addMinutes(today, 24 * 60 - 1);
+    };
+
+    const weekAppts = data.appointments.filter((a) => inRange(a.start));
+    const noShows = weekAppts.filter((a) => a.status === "NoShow").length;
+    const booked = weekAppts.filter((a) => a.status === "Booked").length;
+    const completed = weekAppts.filter((a) => a.status === "Completed").length;
+
+    const servicesBy = Object.fromEntries(data.services.map((s) => [s.id, s]));
+    const revenue = weekAppts.reduce((sum, a) => {
+      if (a.status !== "Completed") return sum;
+      return sum + Number(servicesBy[a.serviceId]?.price || 0);
+    }, 0);
+
+    const noShowRate = weekAppts.length ? Math.round((noShows / weekAppts.length) * 100) : 0;
+
+    return {
+      booked,
+      completed,
+      noShowRate,
+      revenue,
+    };
+  }, [data, today]);
+
+  function resetDemo() {
+    setData(defaultData);
+    localStorage.removeItem(LS_KEY);
+  }
+
+  function addAppointment(appt) {
+    setData((d) => ({ ...d, appointments: [appt, ...d.appointments] }));
+  }
+
+  function updateAppointmentStatus(id, status) {
+    setData((d) => {
+      const appts2 = d.appointments.map((a) => (a.id === id ? { ...a, status } : a));
+      // Update client no-show count if set to NoShow
+      const changed = d.appointments.find((a) => a.id === id);
+      if (!changed) return { ...d, appointments: appts2 };
+      const wasNoShow = changed.status === "NoShow";
+      const isNoShow = status === "NoShow";
+      if (wasNoShow === isNoShow) return { ...d, appointments: appts2 };
+
+      const clients2 = d.clients.map((c) => {
+        if (c.id !== changed.clientId) return c;
+        const delta = isNoShow ? 1 : -1;
+        return { ...c, noShows: Math.max(0, (c.noShows || 0) + delta) };
+      });
+
+      return { ...d, appointments: appts2, clients: clients2 };
+    });
+  }
+
+  function toggleDeposit(id) {
+    setData((d) => ({
+      ...d,
+      appointments: d.appointments.map((a) => (a.id === id ? { ...a, depositPaid: !a.depositPaid } : a)),
+    }));
+  }
+
+  function addClient(client) {
+    setData((d) => ({ ...d, clients: [client, ...d.clients] }));
+  }
+
+  function addService(service) {
+    setData((d) => ({ ...d, services: [service, ...d.services] }));
+  }
+
+  function updateBusiness(patch) {
+    setData((d) => ({ ...d, business: { ...d.business, ...patch } }));
+  }
+
+  const riskyClients = useMemo(() => {
+    const threshold = 2;
+    return data.clients.filter((c) => (c.noShows || 0) >= threshold);
+  }, [data.clients]);
+
+  const remindersPreview = useMemo(() => {
+    const tmpl = data.business.reminders.customText || "";
+    const sampleClient = data.clients[0]?.name || "Client";
+    const sampleService = data.services[0]?.name || "Service";
+    const sampleDate = new Date();
+    const date = sampleDate.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    const time = sampleDate.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    return tmpl
+      .replaceAll("{name}", sampleClient)
+      .replaceAll("{service}", sampleService)
+      .replaceAll("{date}", date)
+      .replaceAll("{time}", time);
+  }, [data.business.reminders.customText, data.clients, data.services]);
+
+  return (
+    <div className="min-h-screen bg-background">
+      <TopBar businessName={data.business.name} bookingUrl={bookingUrl} onReset={resetDemo} />
+
+      <div className="mx-auto grid max-w-6xl gap-6 px-4 py-6">
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35 }}
+          className="grid gap-4 md:grid-cols-4"
+        >
+          <KPI label="Booked (7d)" value={kpis.booked} icon={<CalendarDays className="h-5 w-5" />} />
+          <KPI label="Completed (7d)" value={kpis.completed} icon={<Clock className="h-5 w-5" />} />
+          <KPI label="No-show rate" value={`${kpis.noShowRate}%`} icon={<Sparkles className="h-5 w-5" />} />
+          <KPI label="Revenue (completed)" value={formatMoney(kpis.revenue)} icon={<CreditCard className="h-5 w-5" />} />
+        </motion.div>
+
+        <Tabs defaultValue="appointments" className="w-full">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <TabsList className="w-full rounded-2xl md:w-auto">
+              <TabsTrigger className="rounded-2xl" value="appointments">
+                Appointments
+              </TabsTrigger>
+              <TabsTrigger className="rounded-2xl" value="clients">
+                Clients
+              </TabsTrigger>
+              <TabsTrigger className="rounded-2xl" value="services">
+                Services
+              </TabsTrigger>
+              <TabsTrigger className="rounded-2xl" value="settings">
+                Settings
+              </TabsTrigger>
+              <TabsTrigger className="rounded-2xl" value="booking">
+                Booking page
+              </TabsTrigger>
+            </TabsList>
+
+            <div className="flex w-full items-center gap-2 md:w-auto">
+              <div className="relative w-full md:w-[320px]">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  className="rounded-2xl pl-9"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search appointments, clients, services…"
+                />
+              </div>
+              <AddAppointmentDialog data={data} onAdd={addAppointment} />
+            </div>
+          </div>
+
+          <TabsContent value="appointments" className="mt-4">
+            <Card className="rounded-2xl">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Upcoming & recent</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {appts.length === 0 ? (
+                  <EmptyState
+                    title="No appointments yet"
+                    subtitle="Create your first booking to see it here. In a real build, clients would book using your shareable link."
+                    action={<AddAppointmentDialog data={data} onAdd={addAppointment} />}
+                  />
+                ) : (
+                  appts.slice(0, 20).map((a) => (
+                    <AppointmentRow
+                      key={a.id}
+                      appt={a}
+                      client={a.client}
+                      service={a.service}
+                      staff={a.staff}
+                      onUpdateStatus={updateAppointmentStatus}
+                      onToggleDeposit={toggleDeposit}
+                    />
+                  ))
+                )}
+              </CardContent>
+            </Card>
+
+            {riskyClients.length ? (
+              <div className="mt-4">
+                <Card className="rounded-2xl">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">No-show protection</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="rounded-2xl border p-4">
+                      <div className="text-sm text-muted-foreground">These clients have multiple no-shows. In a real build, you could automatically require full prepayment or block booking.</div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {riskyClients.map((c) => (
+                          <Badge key={c.id} variant="destructive" className="rounded-2xl">
+                            {c.name} • {c.noShows} no-shows
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+            ) : null}
+          </TabsContent>
+
+          <TabsContent value="clients" className="mt-4">
+            <Card className="rounded-2xl">
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between gap-3">
+                  <CardTitle className="text-base">Clients</CardTitle>
+                  <AddClientDialog onAdd={addClient} />
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {data.clients.length === 0 ? (
+                  <EmptyState title="No clients yet" subtitle="Add clients here, or let them auto-create their profile when booking." action={<AddClientDialog onAdd={addClient} />} />
+                ) : (
+                  data.clients
+                    .slice()
+                    .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+                    .map((c) => (
+                      <div key={c.id} className="rounded-2xl border p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-base font-semibold">{c.name}</div>
+                            <div className="mt-1 text-sm text-muted-foreground">{c.phone || "No phone"}</div>
+                          </div>
+                          <Badge variant={c.noShows ? "destructive" : "secondary"} className="rounded-2xl">
+                            No-shows: {c.noShows || 0}
+                          </Badge>
+                        </div>
+                        {c.notes ? <div className="mt-2 text-sm">{c.notes}</div> : null}
+                      </div>
+                    ))
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="services" className="mt-4">
+            <Card className="rounded-2xl">
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between gap-3">
+                  <CardTitle className="text-base">Services</CardTitle>
+                  <AddServiceDialog onAdd={addService} />
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {data.services.length === 0 ? (
+                  <EmptyState title="No services yet" subtitle="Add services to define durations, pricing, deposits, and buffers." action={<AddServiceDialog onAdd={addService} />} />
+                ) : (
+                  data.services
+                    .slice()
+                    .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+                    .map((s) => (
+                      <div key={s.id} className="rounded-2xl border p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-base font-semibold">{s.name}</div>
+                            <div className="mt-1 text-sm text-muted-foreground">
+                              {s.durationMin} min • buffer {s.bufferMin} min
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge className="rounded-2xl" variant="secondary">
+                              {formatMoney(s.price)}
+                            </Badge>
+                            <Badge className="rounded-2xl" variant="outline">
+                              Deposit {formatMoney(s.deposit)}
+                            </Badge>
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="settings" className="mt-4">
+            <Card className="rounded-2xl">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Business settings</CardTitle>
+              </CardHeader>
+              <CardContent className="grid gap-6">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="grid gap-2">
+                    <Label>Business name</Label>
+                    <Input className="rounded-2xl" value={data.business.name} onChange={(e) => updateBusiness({ name: e.target.value })} />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label>Booking link slug</Label>
+                    <Input
+                      className="rounded-2xl"
+                      value={data.business.bookingLinkSlug}
+                      onChange={(e) => updateBusiness({ bookingLinkSlug: e.target.value.replace(/\s+/g, "-") })}
+                    />
+                    <div className="text-xs text-muted-foreground">This becomes: {bookingUrl}</div>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="rounded-2xl border p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-medium">Require deposits</div>
+                        <div className="text-sm text-muted-foreground">Reduce no-shows by collecting a deposit at booking.</div>
+                      </div>
+                      <Switch checked={data.business.requireDeposits} onCheckedChange={(v) => updateBusiness({ requireDeposits: Boolean(v) })} />
+                    </div>
+                    <Separator className="my-3" />
+                    <div className="grid gap-2">
+                      <Label>Default deposit (if service deposit not set)</Label>
+                      <Input
+                        className="rounded-2xl"
+                        type="number"
+                        value={data.business.depositDefault}
+                        onChange={(e) => updateBusiness({ depositDefault: Number(e.target.value) })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border p-4">
+                    <div className="text-sm font-medium">Cancellation policy</div>
+                    <div className="mt-1 text-sm text-muted-foreground">Set how late clients can cancel before a fee applies.</div>
+                    <Separator className="my-3" />
+                    <div className="grid gap-2">
+                      <Label>Cancellation window (hours)</Label>
+                      <Input
+                        className="rounded-2xl"
+                        type="number"
+                        value={data.business.cancellationWindowHours}
+                        onChange={(e) => updateBusiness({ cancellationWindowHours: Number(e.target.value) })}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border p-4">
+                  <div className="text-sm font-medium">Reminders</div>
+                  <div className="mt-1 text-sm text-muted-foreground">In a real build, these would send SMS via Twilio + push notifications.</div>
+                  <Separator className="my-3" />
+                  <div className="flex flex-wrap items-center gap-6">
+                    <div className="flex items-center gap-2">
+                      <Switch checked={data.business.reminders.r24h} onCheckedChange={(v) => updateBusiness({ reminders: { ...data.business.reminders, r24h: Boolean(v) } })} />
+                      <div className="text-sm">24-hour reminder</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Switch checked={data.business.reminders.r2h} onCheckedChange={(v) => updateBusiness({ reminders: { ...data.business.reminders, r2h: Boolean(v) } })} />
+                      <div className="text-sm">2-hour reminder</div>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid gap-2">
+                    <Label>Custom reminder text</Label>
+                    <Textarea
+                      className="rounded-2xl"
+                      value={data.business.reminders.customText}
+                      onChange={(e) => updateBusiness({ reminders: { ...data.business.reminders, customText: e.target.value } })}
+                    />
+                    <div className="text-xs text-muted-foreground">Placeholders: {"{name}"}, {"{service}"}, {"{date}"}, {"{time}"}</div>
+                    <div className="rounded-2xl bg-muted p-3 text-sm">
+                      <div className="text-xs font-medium text-muted-foreground">Preview</div>
+                      <div className="mt-1">{remindersPreview}</div>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="booking" className="mt-4">
+            <BookingPagePreview data={data} />
+          </TabsContent>
+        </Tabs>
+
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, delay: 0.05 }}>
+          <Card className="rounded-2xl">
+            <CardContent className="p-5">
+              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                <div>
+                  <div className="text-sm text-muted-foreground">Next steps</div>
+                  <div className="mt-1 text-base font-semibold">Turn this demo into a real product</div>
+                  <div className="mt-1 text-sm text-muted-foreground">
+                    Add auth, a real database, Stripe deposits, SMS reminders, staff permissions, and a public booking page.
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button className="rounded-2xl" variant="outline">
+                    Export roadmap
+                  </Button>
+                  <Button className="rounded-2xl">Connect payments</Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
+      </div>
+    </div>
+  );
+}
